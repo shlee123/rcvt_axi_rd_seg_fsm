@@ -1,0 +1,44 @@
+SHELL := /bin/bash
+.SHELLFLAGS := -eu -o pipefail -c
+
+TOP ?= rcvt_axi_seg_fsm
+TB ?= tb_rcvt_axi_seg_fsm
+# Add RTL dependencies in compilation order; packages first.
+RTL ?= rtl/$(TOP).sv
+TB_SRC ?= tb/$(TB).sv
+BUILD := build
+WAVE := $(BUILD)/$(TOP).vcd
+NETLIST := $(BUILD)/$(TOP)_netlist.v
+IVERILOG ?= iverilog
+VVP ?= vvp
+VERILATOR ?= verilator
+YOSYS ?= yosys
+GTKWAVE ?= gtkwave
+
+.PHONY: all help versions check sim lint synth gate_sim wave clean
+all: check
+help:
+	@printf '%s\n' 'make check    : versions, lint, RTL simulation, synthesis' 'make sim      : self-checking RTL simulation' 'make synth    : generic synthesis and netlist' 'make gate_sim : simulate generic netlist (starter testbench)' 'make wave     : open RTL VCD in GTKWave' 'make clean    : remove known generated files only'
+versions:
+	$(IVERILOG) -V | sed -n '1p'
+	$(VERILATOR) --version
+	$(YOSYS) -V
+check: versions lint sim synth
+$(BUILD):
+	mkdir -p $(BUILD)
+lint: | $(BUILD)
+	$(VERILATOR) --lint-only --top-module $(TOP) -Wall $(RTL) 2>&1 | tee $(BUILD)/lint.log
+sim: | $(BUILD)
+	$(IVERILOG) -g2012 -s $(TB) -o $(BUILD)/simv $(RTL) $(TB_SRC) 2>&1 | tee $(BUILD)/compile.log
+	$(VVP) $(BUILD)/simv | tee $(BUILD)/sim.log
+	grep -q 'SIMULATION PASS' $(BUILD)/sim.log
+synth: | $(BUILD)
+	$(YOSYS) -p 'read_verilog -sv $(RTL); hierarchy -check -top $(TOP); synth -top $(TOP); check -assert; stat; write_verilog -noattr $(NETLIST)' | tee $(BUILD)/synth.log
+gate_sim: synth
+	$(IVERILOG) -g2012 -D WAVE_FILE='"build/gate.vcd"' -s $(TB) -o $(BUILD)/gate_simv $(NETLIST) $(TB_SRC) 2>&1 | tee $(BUILD)/gate_compile.log
+	$(VVP) $(BUILD)/gate_simv | tee $(BUILD)/gate_sim.log
+	grep -q 'SIMULATION PASS' $(BUILD)/gate_sim.log
+wave: sim
+	$(GTKWAVE) $(WAVE)
+clean:
+	rm -f -- $(BUILD)/simv $(BUILD)/gate_simv $(WAVE) $(BUILD)/gate.vcd $(NETLIST) $(BUILD)/compile.log $(BUILD)/sim.log $(BUILD)/lint.log $(BUILD)/synth.log $(BUILD)/gate_compile.log $(BUILD)/gate_sim.log
